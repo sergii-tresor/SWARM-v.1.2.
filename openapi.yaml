@@ -1,0 +1,880 @@
+openapi: 3.1.0
+info:
+  title: SWARM AI Lead Engine API
+  version: 1.0.0
+  description: |
+    B2B lead scoring and content generation backend.
+    Built with Express + Prisma + BullMQ + Claude AI.
+
+    All protected endpoints require `Authorization: Bearer <accessToken>`.
+    Obtain a token via `POST /auth/login`.
+
+servers:
+  - url: http://localhost:3000/api/v1
+    description: Local development
+  - url: https://api.swarm.yourdomain.com/api/v1
+    description: Production
+
+security:
+  - BearerAuth: []
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    # ─── Enums ────────────────────────────────────────────────────────────────
+    Platform:
+      type: string
+      enum: [LinkedIn, Threads, Facebook, X]
+
+    LeadStatus:
+      type: string
+      enum: [New, Qualified, Contacted, Converted, Archived]
+
+    PostStatus:
+      type: string
+      enum: [Draft, Scheduled, Published]
+
+    # ─── Models ───────────────────────────────────────────────────────────────
+    Lead:
+      type: object
+      properties:
+        id:           { type: string, format: uuid }
+        name:         { type: string }
+        company:      { type: string }
+        position:     { type: string }
+        email:        { type: string, format: email }
+        platform:     { $ref: '#/components/schemas/Platform' }
+        phone:        { type: string, nullable: true }
+        location:     { type: string, nullable: true }
+        sourceUrl:    { type: string, format: uri, nullable: true }
+        aiScore:      { type: number, minimum: 0, maximum: 10 }
+        aiAnalysis:   { type: string, nullable: true }
+        status:       { $ref: '#/components/schemas/LeadStatus' }
+        lastActivity: { type: string, format: date-time }
+        createdAt:    { type: string, format: date-time }
+        updatedAt:    { type: string, format: date-time }
+        history:
+          type: array
+          items: { $ref: '#/components/schemas/LeadHistory' }
+
+    LeadHistory:
+      type: object
+      properties:
+        id:        { type: string, format: uuid }
+        leadId:    { type: string, format: uuid }
+        action:    { type: string }
+        note:      { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+
+    Post:
+      type: object
+      properties:
+        id:          { type: string, format: uuid }
+        platform:    { $ref: '#/components/schemas/Platform' }
+        content:     { type: string }
+        publishTime: { type: string, format: date-time }
+        topic:       { type: string }
+        audience:    { type: string }
+        tone:        { type: string }
+        status:      { $ref: '#/components/schemas/PostStatus' }
+        createdAt:   { type: string, format: date-time }
+        updatedAt:   { type: string, format: date-time }
+
+    Settings:
+      type: object
+      properties:
+        id:              { type: string, example: singleton }
+        claudeKey:       { type: string, nullable: true, description: Masked in responses }
+        telegramToken:   { type: string, nullable: true, description: Masked in responses }
+        linkedinApi:     { type: string, nullable: true, description: Masked in responses }
+        minScore:        { type: number, minimum: 0, maximum: 10 }
+        industries:      { type: array, items: { type: string } }
+        refreshInterval: { type: number, description: Minutes between auto-parse runs }
+        platforms:       { type: array, items: { type: string } }
+        emailAlerts:     { type: boolean }
+        telegramAlerts:  { type: boolean }
+        dailyDigest:     { type: boolean }
+        digestEmail:     { type: string, format: email, nullable: true }
+        dataRetention:   { type: number, description: Days to retain archived data }
+        autoScore:       { type: boolean }
+        autoGenPosts:    { type: boolean }
+
+    Activity:
+      type: object
+      properties:
+        id:        { type: string, format: uuid }
+        type:      { type: string }
+        message:   { type: string }
+        metadata:  { type: object }
+        time:      { type: string, description: Relative time string e.g. "5 хв тому" }
+        createdAt: { type: string, format: date-time }
+
+    # ─── Response wrappers ────────────────────────────────────────────────────
+    SuccessResponse:
+      type: object
+      properties:
+        success: { type: boolean, example: true }
+        data:    {}
+        message: { type: string }
+
+    PaginatedResponse:
+      type: object
+      properties:
+        success:    { type: boolean, example: true }
+        data:       { type: array, items: {} }
+        total:      { type: integer }
+        page:       { type: integer }
+        pageSize:   { type: integer }
+        totalPages: { type: integer }
+
+    ErrorResponse:
+      type: object
+      properties:
+        success: { type: boolean, example: false }
+        error:
+          type: object
+          properties:
+            code:    { type: string }
+            message: { type: string }
+            details: {}
+
+# ─── Paths ────────────────────────────────────────────────────────────────────
+paths:
+
+  # ── Health ──────────────────────────────────────────────────────────────────
+  /health:
+    get:
+      tags: [Health]
+      summary: Health check (no auth)
+      security: []
+      responses:
+        '200':
+          description: Server is running
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:    { type: string, example: ok }
+                  env:       { type: string }
+                  timestamp: { type: string, format: date-time }
+
+  # ── Auth ─────────────────────────────────────────────────────────────────────
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Admin login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:    { type: string, format: email }
+                password: { type: string }
+      responses:
+        '200':
+          description: JWT tokens
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - properties:
+                      data:
+                        type: object
+                        properties:
+                          accessToken:  { type: string }
+                          refreshToken: { type: string }
+                          expiresIn:    { type: number }
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Refresh access token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200':
+          description: New access token
+        '401':
+          description: Invalid or expired refresh token
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Current admin info
+      responses:
+        '200':
+          description: Admin payload from JWT
+
+  # ── Leads ────────────────────────────────────────────────────────────────────
+  /leads:
+    get:
+      tags: [Leads]
+      summary: List leads (paginated + filtered)
+      parameters:
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, default: 10, maximum: 100 } }
+        - { name: search, in: query, schema: { type: string }, description: Search name/company/email }
+        - { name: platform, in: query, schema: { $ref: '#/components/schemas/Platform' } }
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/LeadStatus' } }
+        - { name: minScore, in: query, schema: { type: number } }
+        - { name: maxScore, in: query, schema: { type: number } }
+        - { name: sort, in: query, schema: { type: string, enum: [aiScore, lastActivity, createdAt, name, company], default: createdAt } }
+        - { name: order, in: query, schema: { type: string, enum: [asc, desc], default: desc } }
+        - { name: dateFrom, in: query, schema: { type: string, format: date } }
+        - { name: dateTo, in: query, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: Paginated leads
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedResponse'
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/Lead' }
+    post:
+      tags: [Leads]
+      summary: Create lead manually
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, company, position, email, platform]
+              properties:
+                name:      { type: string, maxLength: 200 }
+                company:   { type: string, maxLength: 200 }
+                position:  { type: string, maxLength: 200 }
+                email:     { type: string, format: email }
+                platform:  { $ref: '#/components/schemas/Platform' }
+                phone:     { type: string }
+                location:  { type: string }
+                sourceUrl: { type: string, format: uri }
+      responses:
+        '201':
+          description: Lead created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - properties:
+                      data: { $ref: '#/components/schemas/Lead' }
+
+  /leads/export/csv:
+    get:
+      tags: [Leads]
+      summary: Export all non-archived leads as CSV
+      responses:
+        '200':
+          description: CSV file download
+          content:
+            text/csv:
+              schema: { type: string }
+
+  /leads/{id}:
+    get:
+      tags: [Leads]
+      summary: Get lead by ID (with full history)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Lead with history
+        '404':
+          description: Not found
+    put:
+      tags: [Leads]
+      summary: Update lead fields
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:      { type: string }
+                company:   { type: string }
+                position:  { type: string }
+                email:     { type: string, format: email }
+                phone:     { type: string }
+                location:  { type: string }
+                sourceUrl: { type: string, format: uri }
+      responses:
+        '200':
+          description: Updated lead
+    delete:
+      tags: [Leads]
+      summary: Soft-delete lead (moves to Archived)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: Lead archived
+
+  /leads/{id}/status:
+    put:
+      tags: [Leads]
+      summary: Update lead status
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { $ref: '#/components/schemas/LeadStatus' }
+                note:   { type: string, maxLength: 1000 }
+      responses:
+        '200':
+          description: Updated lead
+
+  /leads/{id}/history:
+    post:
+      tags: [Leads]
+      summary: Add manual history note to lead
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, maxLength: 100, example: Called }
+                note:   { type: string, maxLength: 2000 }
+      responses:
+        '201':
+          description: History entry created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - properties:
+                      data: { $ref: '#/components/schemas/LeadHistory' }
+
+  # ── Pipeline ─────────────────────────────────────────────────────────────────
+  /pipeline:
+    get:
+      tags: [Pipeline]
+      summary: Get all leads grouped by stage
+      responses:
+        '200':
+          description: Kanban-style grouped leads
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      New:       { type: array, items: { $ref: '#/components/schemas/Lead' } }
+                      Qualified: { type: array, items: { $ref: '#/components/schemas/Lead' } }
+                      Contacted: { type: array, items: { $ref: '#/components/schemas/Lead' } }
+                      Converted: { type: array, items: { $ref: '#/components/schemas/Lead' } }
+
+  /pipeline/{stageId}/leads:
+    get:
+      tags: [Pipeline]
+      summary: Paginated leads in a specific stage
+      parameters:
+        - { name: stageId, in: path, required: true, schema: { $ref: '#/components/schemas/LeadStatus' }, example: Qualified }
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, default: 10 } }
+        - { name: sort, in: query, schema: { type: string, enum: [aiScore, lastActivity, createdAt] } }
+        - { name: order, in: query, schema: { type: string, enum: [asc, desc] } }
+      responses:
+        '200':
+          description: Paginated leads for stage
+
+  /pipeline/{stageId}:
+    patch:
+      tags: [Pipeline]
+      summary: Bulk-move leads to target stage
+      parameters:
+        - { name: stageId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [leadIds, targetStage]
+              properties:
+                leadIds:
+                  type: array
+                  items: { type: string }
+                  minItems: 1
+                  maxItems: 100
+                targetStage: { $ref: '#/components/schemas/LeadStatus' }
+      responses:
+        '200':
+          description: Bulk move result
+
+  /pipeline/{id}/advance:
+    put:
+      tags: [Pipeline]
+      summary: Advance lead to next funnel stage
+      description: "New → Qualified → Contacted → Converted"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Lead advanced to next stage
+        '400':
+          description: Already at final stage
+
+  # ── Scoring ──────────────────────────────────────────────────────────────────
+  /scoring/queue:
+    get:
+      tags: [Scoring]
+      summary: Get leads waiting to be scored
+      parameters:
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, default: 10 } }
+      responses:
+        '200':
+          description: Unscored leads + BullMQ queue stats
+
+  /scoring/trigger:
+    post:
+      tags: [Scoring]
+      summary: Queue AI scoring job(s)
+      description: |
+        Provide exactly one of:
+        - `leadId` — score a single lead
+        - `leadIds` — score a batch
+        - `all: true` — score all unscored leads
+
+        Requires `claudeKey` configured in Settings.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                leadId:  { type: string }
+                leadIds: { type: array, items: { type: string } }
+                all:     { type: boolean }
+      responses:
+        '200':
+          description: Jobs queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      queued:  { type: integer }
+                      jobIds:  { type: array, items: { type: string } }
+                      leadIds: { type: array, items: { type: string } }
+        '400':
+          description: Claude API key not configured
+
+  /scoring/results/{id}:
+    get:
+      tags: [Scoring]
+      summary: Get scoring details for a lead
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Score, analysis, and scoring history
+
+  # ── Content ──────────────────────────────────────────────────────────────────
+  /content:
+    get:
+      tags: [Content]
+      summary: List posts
+      parameters:
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/PostStatus' } }
+        - { name: platform, in: query, schema: { $ref: '#/components/schemas/Platform' } }
+        - { name: week, in: query, schema: { type: string, format: date }, description: "Filter posts in a 7-day window starting from this date" }
+      responses:
+        '200':
+          description: List of posts
+    post:
+      tags: [Content]
+      summary: Create post manually
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [platform, content, publishTime, topic, audience, tone]
+              properties:
+                platform:    { $ref: '#/components/schemas/Platform' }
+                content:     { type: string, maxLength: 5000 }
+                publishTime: { type: string, format: date-time }
+                topic:       { type: string, maxLength: 200 }
+                audience:    { type: string, maxLength: 200 }
+                tone:        { type: string, maxLength: 100 }
+                status:      { $ref: '#/components/schemas/PostStatus' }
+      responses:
+        '201':
+          description: Post created
+
+  /content/generate:
+    post:
+      tags: [Content]
+      summary: Generate posts using Claude Sonnet AI
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [topic, platforms]
+              properties:
+                topic:     { type: string, maxLength: 200 }
+                platforms:
+                  type: array
+                  items: { $ref: '#/components/schemas/Platform' }
+                  minItems: 1
+                audience: { type: string, default: "B2B professionals" }
+                tone:     { type: string, default: Professional }
+                count:    { type: integer, minimum: 1, maximum: 5, default: 3 }
+      responses:
+        '200':
+          description: Generated posts saved as drafts
+        '400':
+          description: Claude API key not configured
+
+  /content/{id}:
+    get:
+      tags: [Content]
+      summary: Get post by ID
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Post
+    put:
+      tags: [Content]
+      summary: Update post
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                content:     { type: string }
+                publishTime: { type: string, format: date-time }
+                status:      { $ref: '#/components/schemas/PostStatus' }
+                topic:       { type: string }
+                audience:    { type: string }
+                tone:        { type: string }
+      responses:
+        '200':
+          description: Updated post
+    delete:
+      tags: [Content]
+      summary: Delete post
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: Post deleted
+
+  /content/{id}/publish:
+    post:
+      tags: [Content]
+      summary: Mark post as Published (now)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Post published
+
+  /content/{id}/send:
+    post:
+      tags: [Content]
+      summary: Send post via Telegram or Email
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel]
+              properties:
+                channel:
+                  type: string
+                  enum: [telegram, email]
+                recipient:
+                  type: string
+                  description: Telegram chat_id or email address. Uses Settings default if omitted.
+      responses:
+        '200':
+          description: Send result
+        '400':
+          description: Channel not configured
+
+  # ── Dashboard ────────────────────────────────────────────────────────────────
+  /dashboard/metrics:
+    get:
+      tags: [Dashboard]
+      summary: KPI metrics with 30-day deltas
+      responses:
+        '200':
+          description: Metrics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      totalLeads:    { type: integer }
+                      aiScoredPct:   { type: number }
+                      pipelineActive: { type: integer }
+                      conversionPct: { type: number }
+                      deltas:
+                        type: object
+                        properties:
+                          totalLeads:    { type: number }
+                          aiScoredPct:   { type: number }
+                          pipelineActive: { type: number }
+                          conversionPct: { type: number }
+
+  /dashboard/chart:
+    get:
+      tags: [Dashboard]
+      summary: Daily leads + conversion trend
+      parameters:
+        - { name: days, in: query, schema: { type: integer, minimum: 7, maximum: 90, default: 30 } }
+      responses:
+        '200':
+          description: Array of daily data points
+
+  /dashboard/chart/leads-trend:
+    get:
+      tags: [Dashboard]
+      summary: Daily total/qualified/scored lead counts
+      parameters:
+        - { name: days, in: query, schema: { type: integer, minimum: 7, maximum: 90, default: 30 } }
+      responses:
+        '200':
+          description: Trend data
+
+  /dashboard/chart/score-distribution:
+    get:
+      tags: [Dashboard]
+      summary: Lead count by AI score bucket
+      description: "Buckets: Unscored, 1-2, 3-4, 5-6, 7-8, 9-10"
+      responses:
+        '200':
+          description: Score distribution
+
+  /dashboard/top-sources:
+    get:
+      tags: [Dashboard]
+      summary: Top lead sources by qualified count and avg score
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 10, maximum: 50 } }
+      responses:
+        '200':
+          description: Top sources
+
+  /dashboard/platforms:
+    get:
+      tags: [Dashboard]
+      summary: Lead distribution by platform (pie chart data)
+      responses:
+        '200':
+          description: Platform stats
+
+  /dashboard/activity:
+    get:
+      tags: [Dashboard]
+      summary: Activity feed (recent events)
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 10, maximum: 50 } }
+      responses:
+        '200':
+          description: Activity list with relative time strings
+
+  # ── Settings ─────────────────────────────────────────────────────────────────
+  /settings:
+    get:
+      tags: [Settings]
+      summary: Get current settings (keys masked)
+      responses:
+        '200':
+          description: Settings object
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - properties:
+                      data: { $ref: '#/components/schemas/Settings' }
+    put:
+      tags: [Settings]
+      summary: Update settings
+      description: |
+        Masked key values (containing ••••) are ignored — safe to send the
+        full settings object back from GET without overwriting stored keys.
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Settings' }
+      responses:
+        '200':
+          description: Saved settings
+
+  /settings/test/claude:
+    post:
+      tags: [Settings]
+      summary: Test Claude API connection
+      responses:
+        '200':
+          description: Connection result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      ok:    { type: boolean }
+                      error: { type: string }
+
+  /settings/test/telegram:
+    post:
+      tags: [Settings]
+      summary: Test Telegram Bot connection
+      responses:
+        '200':
+          description: Connection result
+
+  /settings/backup:
+    get:
+      tags: [Settings]
+      summary: Export full backup as JSON
+      description: Downloads leads + history + posts + activities
+      responses:
+        '200':
+          description: JSON backup file
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  exportedAt: { type: string, format: date-time }
+                  leads:      { type: array, items: { $ref: '#/components/schemas/Lead' } }
+                  posts:      { type: array, items: { $ref: '#/components/schemas/Post' } }
+                  activities: { type: array }
+
+  /settings/restore:
+    post:
+      tags: [Settings]
+      summary: Restore from backup JSON
+      description: |
+        Upserts leads and posts by ID. Existing records are NOT overwritten (insert-only).
+        Use `dryRun: true` to preview counts without writing.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                leads:   { type: array, items: {} }
+                posts:   { type: array, items: {} }
+                dryRun:  { type: boolean, default: false }
+      responses:
+        '200':
+          description: Restore result
+
+  # ── Parsers ──────────────────────────────────────────────────────────────────
+  /parsers/run:
+    post:
+      tags: [Parsers]
+      summary: Trigger a parse job
+      description: |
+        Queues a BullMQ job for the specified platforms.
+        Threads is live; LinkedIn/Facebook/X are M4 stubs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [platforms]
+              properties:
+                platforms:
+                  type: array
+                  items: { $ref: '#/components/schemas/Platform' }
+                  minItems: 1
+                query: { type: string, description: Search query for parser }
+      responses:
+        '200':
+          description: Parse job queued
+
+  /parsers/status:
+    get:
+      tags: [Parsers]
+      summary: Get parser queue status
+      responses:
+        '200':
+          description: BullMQ job counts
+
+tags:
+  - { name: Health, description: "Health check" }
+  - { name: Auth, description: "JWT authentication" }
+  - { name: Leads, description: "Lead CRUD + history" }
+  - { name: Pipeline, description: "Kanban pipeline management" }
+  - { name: Scoring, description: "AI scoring queue (Claude Haiku)" }
+  - { name: Content, description: "Post generation + delivery (Claude Sonnet)" }
+  - { name: Dashboard, description: "Metrics, charts, activity feed" }
+  - { name: Settings, description: "System configuration + backup/restore" }
+  - { name: Parsers, description: "Lead scraping jobs (BullMQ)" }

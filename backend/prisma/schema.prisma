@@ -1,0 +1,192 @@
+// SWARM AI Lead Engine — Prisma Schema
+// Reflects the TypeScript types in the frontend exactly
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// ─── Enums ────────────────────────────────────────────────────────────────────
+
+enum Platform {
+  LinkedIn
+  Threads
+  Facebook
+  X
+}
+
+enum LeadStatus {
+  Scraped
+  Scored
+  Qualified
+  Contacted
+  Replied
+  Converted
+  Archived
+}
+
+enum PostStatus {
+  Draft
+  Scheduled
+  Published
+}
+
+enum ActivityType {
+  lead_scraped
+  lead_scored
+  post_generated
+  status_changed
+}
+
+// ─── Lead ─────────────────────────────────────────────────────────────────────
+
+model Lead {
+  id           String     @id @default(cuid())
+  name         String
+  company      String
+  position     String
+  avatar       String?
+  platform     Platform
+  aiScore      Float      @default(0)
+  status       LeadStatus @default(New)
+  email        String
+  phone        String?
+  location     String?
+  aiAnalysis   String?    @db.Text
+
+  // Source tracking
+  platformId   String?    // Profile ID from source platform (for dedup)
+  sourceUrl    String?    // Direct URL to the profile
+
+  lastActivity DateTime   @default(now())
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  history      LeadHistory[]
+
+  @@unique([platform, platformId])
+  @@index([status])
+  @@index([aiScore])
+  @@index([platform])
+  @@index([createdAt])
+  @@index([lastActivity])
+}
+
+// ─── Lead History ─────────────────────────────────────────────────────────────
+
+model LeadHistory {
+  id        String   @id @default(cuid())
+  leadId    String
+  action    String   // "Scraped" | "Scored" | "Contacted" | "StatusChanged" | "Archived"
+  note      String?  @db.Text
+  createdAt DateTime @default(now())
+
+  lead Lead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId])
+  @@index([createdAt])
+}
+
+// ─── Post (Content Calendar) ──────────────────────────────────────────────────
+
+model Post {
+  id          String     @id @default(cuid())
+  platform    Platform
+  content     String     @db.Text
+  status      PostStatus @default(Draft)
+  publishTime DateTime
+  topic       String
+  audience    String
+  tone        String
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  @@index([status])
+  @@index([publishTime])
+  @@index([platform])
+}
+
+// ─── Activity Feed ────────────────────────────────────────────────────────────
+
+model Activity {
+  id        String       @id @default(cuid())
+  type      ActivityType
+  message   String
+  metadata  Json?        // Extra context: leadId, score, platform, etc.
+  createdAt DateTime     @default(now())
+
+  @@index([createdAt])
+  @@index([type])
+}
+
+// ─── Settings (singleton row) ─────────────────────────────────────────────────
+
+model Settings {
+  id String @id @default("singleton")
+
+  // API Keys — stored encrypted via ENCRYPTION_KEY
+  claudeKey     String?
+  telegramToken String?
+
+  // Platform Credentials (Browser Agent)
+  metaLogin     String?
+  metaPass      String?
+  xLogin        String?
+  xPass         String?
+  liLogin       String?
+  liPass        String?
+
+  // Scraping config (mirrors frontend Settings page)
+  minScore        Float    @default(7)
+  
+  // New Search Configuration (Instagram Parser Redesign)
+  themes           Json?    // Array of Theme objects: { id, title, keywords: { ru, ua }, minusWords, isCustom }
+  selectedThemeIds String[] // IDs of selected themes
+  activeLanguages  String[] @default(["ru"]) // ['ru', 'ua']
+  globalMinusWords String[] // Global minus words
+  
+  // Parsing Strategy
+  oneThemePerSession Boolean @default(true)
+  randomizeKeys      Boolean @default(true)
+
+  refreshMin      Int      @default(30) // minutes
+  refreshMax      Int      @default(120) // minutes
+  platforms       String[] // active platforms: ['LinkedIn', 'Threads', ...]
+
+  // Notifications
+  emailAlerts    Boolean @default(true)
+  telegramAlerts Boolean @default(true)
+  dailyDigest    Boolean @default(false)
+  digestEmail    String?
+
+  // Data management
+  dataRetention Int @default(90) // days to keep leads before archiving
+
+  // Automation rules
+  autoScore    Boolean @default(true)  // auto-score new leads
+  autoGenPosts Boolean @default(false) // auto-generate weekly posts
+
+  updatedAt DateTime @updatedAt
+}
+
+// ─── Daily Metrics Snapshot ───────────────────────────────────────────────────
+// Written by cron at 23:55 daily — powers the dashboard charts
+
+model DailyMetric {
+  id             String   @id @default(cuid())
+  date           DateTime @db.Date
+  platform       Platform
+  totalLeads     Int      @default(0)
+  scoredLeads    Int      @default(0)
+  pipelineActive Int      @default(0) // leads not Archived or Converted
+  conversions    Int      @default(0)
+  conversionPct  Float    @default(0)
+  createdAt      DateTime @default(now())
+
+  @@unique([date, platform])
+  @@index([date])
+}
