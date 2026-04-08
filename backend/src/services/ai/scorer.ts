@@ -40,12 +40,12 @@ export class ScorerService {
     const batchInput = leads.map((l, i) => `ID: ${i} | Message: "${l.text}"`).join('\n---\n');
 
     let results: any[] = [];
-    let usedModel = "claude-3-5-sonnet-20240620";
+    let usedModel = "claude-sonnet-4-5";
 
     try {
       // 1. Try Anthropic 3.5 Sonnet
       const message = await anthropic.messages.create({
-        model: "claude-3-5-sonnet-20240620",
+        model: "claude-sonnet-4-5",
         max_tokens: 1000,
         temperature: 0,
         system: SYSTEM_INSTRUCTION,
