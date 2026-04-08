@@ -1,13 +1,11 @@
 import { GoogleGenAI, Type } from "@google/genai";
+import Anthropic from "@anthropic-ai/sdk";
 import { prisma } from '../../config/prisma';
 import { LeadStatus } from '../../types';
 
-/**
- * Gemini AI Scorer — uses Gemini 3.1 Pro for high-quality lead analysis.
- * Classifies leads into Tresor.tech (iGaming) or Landing.ua (Digital) branches.
- */
-
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+// Initialize SDKs
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || '' });
+const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY || '' });
 
 const SYSTEM_INSTRUCTION = `You are a Senior Business Development Analyst. 
 Your task is to classify incoming lead messages into one of two business branches:
@@ -15,91 +13,21 @@ Your task is to classify incoming lead messages into one of two business branche
 2. Landing.ua: Focuses on Digital marketing in Ukraine, landing page development, and local promotion.
 
 Evaluate the message relevance, calculate a heat score (0.0-10.0), and determine your confidence level (0.0-1.0).
-Return ONLY valid JSON.`;
+Return ONLY valid JSON structure: {"branch": "tresor" | "landing" | "unknown", "score": number, "confidence": number, "reasoning": "string", "suggested_status": "Qualified" | "Scored"}`;
 
 const SCORING_SCHEMA = {
   type: Type.OBJECT,
   properties: {
-    branch: {
-      type: Type.STRING,
-      enum: ["tresor", "landing", "unknown"],
-      description: "The business branch the lead belongs to.",
-    },
-    score: {
-      type: Type.NUMBER,
-      description: "Heat score from 0.0 to 10.0.",
-    },
-    confidence: {
-      type: Type.NUMBER,
-      description: "Confidence level from 0.0 to 1.0.",
-    },
-    reasoning: {
-      type: Type.STRING,
-      description: "One sentence explanation of the score.",
-    },
-    suggested_status: {
-      type: Type.STRING,
-      enum: ["Qualified", "Scored"],
-      description: "Recommended status for the lead.",
-    },
+    branch: { type: Type.STRING, enum: ["tresor", "landing", "unknown"] },
+    score: { type: Type.NUMBER },
+    confidence: { type: Type.NUMBER },
+    reasoning: { type: Type.STRING },
+    suggested_status: { type: Type.STRING, enum: ["Qualified", "Scored"] },
   },
   required: ["branch", "score", "confidence", "reasoning", "suggested_status"],
 };
 
 export class ScorerService {
-  /**
-   * Scores a single lead by ID.
-   */
-  static async scoreLead(leadId: string): Promise<void> {
-    const lead = await prisma.lead.findUnique({ where: { id: leadId } });
-    if (!lead || !lead.text) {
-      console.warn(`[Scorer] Lead ${leadId} not found or has no text.`);
-      return;
-    }
-
-    try {
-      const response = await ai.models.generateContent({
-        model: "gemini-3.1-pro-preview",
-        contents: `Analyze this lead message: "${lead.text}"`,
-        config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
-          responseMimeType: "application/json",
-          responseSchema: SCORING_SCHEMA,
-        },
-      });
-
-      const result = JSON.parse(response.text || '{}');
-      
-      // Confidence threshold logic
-      let finalStatus: LeadStatus = result.suggested_status as LeadStatus;
-      let finalAnalysis = result.reasoning;
-
-      if (result.confidence < 0.75) {
-        finalStatus = LeadStatus.NEEDS_REVIEW;
-        finalAnalysis = `[LOW_CONFIDENCE] ${result.reasoning}`;
-      }
-
-      await prisma.lead.update({
-        where: { id: leadId },
-        data: {
-          aiScore: result.score,
-          confidence: result.confidence,
-          branch: result.branch,
-          status: finalStatus,
-          aiAnalysis: finalAnalysis,
-        },
-      });
-
-      console.log(`[Scorer] Lead ${leadId} scored: ${result.score} (${result.branch})`);
-
-    } catch (error) {
-      console.error(`[Scorer] Error scoring lead ${leadId}:`, error);
-    }
-  }
-
-  /**
-   * Scores a batch of leads for efficiency.
-   */
   static async scoreBatch(leadIds: string[]): Promise<void> {
     if (leadIds.length === 0) return;
 
@@ -109,65 +37,96 @@ export class ScorerService {
 
     if (leads.length === 0) return;
 
-    let retryCount = 0;
-    while (retryCount < 3) {
-      try {
-      const batchInput = leads.map((l, i) => `ID: ${i} | Message: "${l.text}"`).join('\n---\n');
+    const batchInput = leads.map((l, i) => `ID: ${i} | Message: "${l.text}"`).join('\n---\n');
 
-      const response = await ai.models.generateContent({
-        model: "gemini-3.1-pro-preview",
-        contents: `Analyze these ${leads.length} lead messages and return an array of results:\n\n${batchInput}`,
-        config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.ARRAY,
-            items: SCORING_SCHEMA,
-          },
-        },
+    let results: any[] = [];
+    let usedModel = "claude-3-5-sonnet-20240620";
+
+    try {
+      // 1. Try Anthropic 3.5 Sonnet
+      const message = await anthropic.messages.create({
+        model: "claude-3-5-sonnet-20240620",
+        max_tokens: 1000,
+        temperature: 0,
+        system: SYSTEM_INSTRUCTION,
+        messages: [
+          { role: "user", content: `Analyze these ${leads.length} lead messages and return a JSON array of results:\n\n${batchInput}` }
+        ]
       });
 
-      const results = JSON.parse(response.text || '[]');
+      const textResponse = (message.content[0] as any).text || '[]';
+      // Extract array from markdown if present
+      const jsonMatch = textResponse.match(/\[[\s\S]*\]/);
+      const jsonStr = jsonMatch ? jsonMatch[0] : textResponse.replace(/```json\n?/, '').replace(/```\n?/, '');
+      results = JSON.parse(jsonStr);
 
-      // Update leads in parallel
-      await Promise.all(
-        results.map(async (result: { suggested_status: string; reasoning: string; score: number; confidence: number }, index: number) => {
-          const lead = leads[index];
-          if (!lead) return;
-
-          let finalStatus: LeadStatus = result.suggested_status as LeadStatus;
-          let finalAnalysis = result.reasoning;
-
-          if (result.confidence < 0.75) {
-            finalStatus = LeadStatus.NEEDS_REVIEW;
-            finalAnalysis = `[LOW_CONFIDENCE] ${result.reasoning}`;
-          }
-
-          await prisma.lead.update({
-            where: { id: lead.id },
-            data: {
-              aiScore: result.score,
-              confidence: result.confidence,
-              branch: result.branch,
-              status: finalStatus,
-              aiAnalysis: finalAnalysis,
+    } catch (anthropicError: any) {
+      console.warn(`[Scorer] Anthropic failed: ${anthropicError.message}. Falling back to Gemini...`);
+      usedModel = "gemini-3.1-pro-preview";
+      
+      let retryCount = 0;
+      let success = false;
+      while (retryCount < 3 && !success) {
+        try {
+          const response = await ai.models.generateContent({
+            model: "gemini-3.1-pro-preview",
+            contents: `Analyze these ${leads.length} lead messages and return an array of results:\n\n${batchInput}`,
+            config: {
+              systemInstruction: SYSTEM_INSTRUCTION,
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.ARRAY,
+                items: SCORING_SCHEMA,
+              },
             },
           });
-        })
-      );
-
-      console.log(`[Scorer] Batch of ${leads.length} leads processed.`);
-      break; 
-    } catch (error: any) {
-      if (error?.status === 429 || error?.message?.includes('429')) {
-        console.warn(`[Scorer] Rate limit hit. Waiting 30s before retry (Attempt ${retryCount + 1}/3)...`);
-        await new Promise(res => setTimeout(res, 31000));
-        retryCount++;
-      } else {
-        console.error(`[Scorer] Error in batch scoring:`, error);
-        break;
+          results = JSON.parse(response.text || '[]');
+          success = true;
+        } catch (geminiError: any) {
+          if (geminiError?.status === 429 || geminiError?.message?.includes('429')) {
+             console.warn(`[Scorer] Gemini Rate limit hit. Waiting 30s before retry (Attempt ${retryCount + 1}/3)...`);
+             await new Promise(res => setTimeout(res, 31000));
+             retryCount++;
+          } else {
+             console.error(`[Scorer] Gemini error:`, geminiError);
+             break;
+          }
+        }
       }
     }
+
+    if (!Array.isArray(results) || results.length === 0) {
+      console.error(`[Scorer] Both engines failed or returned empty. Leaving leads as Scraped (Zero-Data-Loss).`);
+      return;
     }
+
+    // Update leads
+    await Promise.all(
+      results.map(async (result: any, index: number) => {
+        const lead = leads[index];
+        if (!lead) return;
+
+        let finalStatus = result.suggested_status || "Scored";
+        let finalAnalysis = result.reasoning || "No reasoning provided";
+
+        if (result.confidence < 0.75) {
+          finalStatus = "NEEDS_REVIEW";
+          finalAnalysis = `[LOW_CONFIDENCE] ${result.reasoning}`;
+        }
+
+        await prisma.lead.update({
+          where: { id: lead.id },
+          data: {
+            aiScore: result.score,
+            confidence: result.confidence,
+            branch: result.branch,
+            status: finalStatus,
+            aiAnalysis: finalAnalysis,
+          },
+        });
+      })
+    );
+
+    console.log(`[Scorer] Batch of ${leads.length} leads processed via ${usedModel}.`);
   }
 }
