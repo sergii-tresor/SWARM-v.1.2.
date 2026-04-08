@@ -109,7 +109,9 @@ export class ScorerService {
 
     if (leads.length === 0) return;
 
-    try {
+    let retryCount = 0;
+    while (retryCount < 3) {
+      try {
       const batchInput = leads.map((l, i) => `ID: ${i} | Message: "${l.text}"`).join('\n---\n');
 
       const response = await ai.models.generateContent({
@@ -155,9 +157,17 @@ export class ScorerService {
       );
 
       console.log(`[Scorer] Batch of ${leads.length} leads processed.`);
-
-    } catch (error) {
-      console.error(`[Scorer] Error in batch scoring:`, error);
+      break; 
+    } catch (error: any) {
+      if (error?.status === 429 || error?.message?.includes('429')) {
+        console.warn(`[Scorer] Rate limit hit. Waiting 30s before retry (Attempt ${retryCount + 1}/3)...`);
+        await new Promise(res => setTimeout(res, 31000));
+        retryCount++;
+      } else {
+        console.error(`[Scorer] Error in batch scoring:`, error);
+        break;
+      }
+    }
     }
   }
 }
