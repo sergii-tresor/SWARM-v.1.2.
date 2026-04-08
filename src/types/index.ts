@@ -27,11 +27,13 @@ export interface Lead {
   platformId?: string;
   sourceUrl?: string;
   aiAnalysis: string;
+  text: string; // Zero-Data-Loss: Original message content
+  branch?: 'tresor' | 'landing' | 'unknown';
 
   // M5 scoring fields
   segment?: Segment;
   buyerType?: string;
-  confidence?: number;
+  confidence: number;
   painPoints?: string[];
   suggestedMessage?: string;
   messageTemplate?: string;
