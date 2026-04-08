@@ -32,6 +32,7 @@ export enum LeadStatus {
   Replied = 'Replied',
   Converted = 'Converted',
   Archived = 'Archived',
+  NEEDS_REVIEW = 'NEEDS_REVIEW',
 }
 
 export enum PostStatus {

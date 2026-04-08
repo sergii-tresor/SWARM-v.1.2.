@@ -75,7 +75,7 @@ export class ScorerService {
       let finalAnalysis = result.reasoning;
 
       if (result.confidence < 0.75) {
-        finalStatus = LeadStatus.Scraped;
+        finalStatus = LeadStatus.NEEDS_REVIEW;
         finalAnalysis = `[LOW_CONFIDENCE] ${result.reasoning}`;
       }
 
@@ -137,7 +137,7 @@ export class ScorerService {
           let finalAnalysis = result.reasoning;
 
           if (result.confidence < 0.75) {
-            finalStatus = LeadStatus.Scraped;
+            finalStatus = LeadStatus.NEEDS_REVIEW;
             finalAnalysis = `[LOW_CONFIDENCE] ${result.reasoning}`;
           }
 

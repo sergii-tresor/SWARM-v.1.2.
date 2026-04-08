@@ -1,4 +1,6 @@
 import { Lead } from '../types';
+import fs from 'fs';
+import path from 'path';
 
 /**
  * Obsidian Audit Export — Milestone 1
@@ -12,7 +14,7 @@ export async function exportBatchToObsidian(leads: Lead[]) {
   markdown += `## Summary\n`;
   markdown += `- **Total Processed**: ${leads.length}\n`;
   markdown += `- **High Potential (Score >= 8)**: ${leads.filter(l => l.aiScore >= 8).length}\n`;
-  markdown += `- **Quarantined (Low Confidence)**: ${leads.filter(l => l.status === 'Scraped').length}\n\n`;
+  markdown += `- **Quarantined (Low Confidence)**: ${leads.filter(l => l.status === 'NEEDS_REVIEW').length}\n\n`;
   
   markdown += `## Lead Details\n\n`;
   markdown += `| ID | Name | Branch | Score | Confidence | Link |\n`;
@@ -31,24 +33,15 @@ export async function exportBatchToObsidian(leads: Lead[]) {
 
   console.log('[Audit] Generated Markdown for Obsidian:', markdown);
 
-  // Mock Obsidian REST API Call
   try {
-    // const OBSIDIAN_API_URL = 'http://localhost:27123/vault/SWARM/Audits'; // Local REST API plugin
-    // const OBSIDIAN_TOKEN = 'SWARM_AUDIT_SECRET_TOKEN';
-
-    // In a real scenario, we would use fetch:
-    /*
-    await fetch(`${OBSIDIAN_API_URL}/Audit-${Date.now()}.md`, {
-      method: 'PUT',
-      headers: {
-        'Authorization': `Bearer ${OBSIDIAN_TOKEN}`,
-        'Content-Type': 'text/markdown'
-      },
-      body: markdown
-    });
-    */
+    const obsidianPath = path.resolve(__dirname, '../../../SWARM AI');
+    if (!fs.existsSync(obsidianPath)) {
+        fs.mkdirSync(obsidianPath, { recursive: true });
+    }
+    const filePath = path.join(obsidianPath, `Audit-${Date.now()}.md`);
+    fs.writeFileSync(filePath, markdown);
     
-    console.log('[Audit] Successfully exported batch to Obsidian vault.');
+    console.log('[Audit] Successfully exported batch to Obsidian vault at:', filePath);
     return true;
   } catch (error) {
     console.error('[Audit] Failed to export to Obsidian:', error);

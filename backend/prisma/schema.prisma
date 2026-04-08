@@ -2,7 +2,7 @@
 // Reflects the TypeScript types in the frontend exactly
 
 datasource db {
-  provider = "postgresql"
+  provider = "sqlite"
   url      = env("DATABASE_URL")
 }
 
@@ -12,35 +12,13 @@ generator client {
 
 // ─── Enums ────────────────────────────────────────────────────────────────────
 
-enum Platform {
-  LinkedIn
-  Threads
-  Facebook
-  X
-}
 
-enum LeadStatus {
-  Scraped
-  Scored
-  Qualified
-  Contacted
-  Replied
-  Converted
-  Archived
-}
 
-enum PostStatus {
-  Draft
-  Scheduled
-  Published
-}
 
-enum ActivityType {
-  lead_scraped
-  lead_scored
-  post_generated
-  status_changed
-}
+
+
+
+
 
 // ─── Lead ─────────────────────────────────────────────────────────────────────
 
@@ -50,16 +28,16 @@ model Lead {
   company      String
   position     String
   avatar       String?
-  platform     Platform
+  platform     String
   aiScore      Float      @default(0)
   confidence   Float      @default(0) // AI Confidence score (0-1)
   branch       String?    // "tresor" | "landing" | "unknown"
-  status       LeadStatus @default(Scraped)
+  status       String @default("Scraped")
   email        String
   phone        String?
   location     String?
-  aiAnalysis   String?    @db.Text
-  text         String     @db.Text    // Zero-Data-Loss: Original message content
+  aiAnalysis   String?    
+  text         String         // Zero-Data-Loss: Original message content
 
   // Source tracking
   platformId   String?    // Profile ID from source platform (for dedup)
@@ -85,7 +63,7 @@ model LeadHistory {
   id        String   @id @default(cuid())
   leadId    String
   action    String   // "Scraped" | "Scored" | "Contacted" | "StatusChanged" | "Archived"
-  note      String?  @db.Text
+  note      String?
   createdAt DateTime @default(now())
 
   lead Lead @relation(fields: [leadId], references: [id], onDelete: Cascade)
@@ -98,9 +76,9 @@ model LeadHistory {
 
 model Post {
   id          String     @id @default(cuid())
-  platform    Platform
-  content     String     @db.Text
-  status      PostStatus @default(Draft)
+  platform     String
+  content     String
+  status      String @default("Draft")
   publishTime DateTime
   topic       String
   audience    String
@@ -117,9 +95,9 @@ model Post {
 
 model Activity {
   id        String       @id @default(cuid())
-  type      ActivityType
+  type      String
   message   String
-  metadata  Json?        // Extra context: leadId, score, platform, etc.
+  metadata  String?        // Extra context: leadId, score, platform, etc.
   createdAt DateTime     @default(now())
 
   @@index([createdAt])
@@ -147,10 +125,10 @@ model Settings {
   minScore        Float    @default(7)
   
   // New Search Configuration (Instagram Parser Redesign)
-  themes           Json?    // Array of Theme objects: { id, title, keywords: { ru, ua }, minusWords, isCustom }
-  selectedThemeIds String[] // IDs of selected themes
-  activeLanguages  String[] @default(["ru"]) // ['ru', 'ua']
-  globalMinusWords String[] // Global minus words
+  themes           String?    // Array of Theme objects: { id, title, keywords: { ru, ua }, minusWords, isCustom }
+  selectedThemeIds String @default("[]") // IDs of selected themes
+  activeLanguages  String @default("[\"ru\"]") // ['ru', 'ua']
+  globalMinusWords String @default("[]") // Global minus words
   
   // Parsing Strategy
   oneThemePerSession Boolean @default(true)
@@ -158,7 +136,7 @@ model Settings {
 
   refreshMin      Int      @default(30) // minutes
   refreshMax      Int      @default(120) // minutes
-  platforms       String[] // active platforms: ['LinkedIn', 'Threads', ...]
+  platforms       String @default("[]") // active platforms: ['LinkedIn', 'Threads', ...]
 
   // Notifications
   emailAlerts    Boolean @default(true)
@@ -181,8 +159,8 @@ model Settings {
 
 model DailyMetric {
   id             String   @id @default(cuid())
-  date           DateTime @db.Date
-  platform       Platform
+  date           DateTime
+  platform     String
   totalLeads     Int      @default(0)
   scoredLeads    Int      @default(0)
   pipelineActive Int      @default(0) // leads not Archived or Converted

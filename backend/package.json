@@ -1,6 +1,7 @@
 {
   "name": "swarm-backend",
   "version": "1.0.0",
+  "type": "commonjs",
   "description": "SWARM AI Lead Engine — Backend API",
   "main": "dist/server.js",
   "scripts": {
