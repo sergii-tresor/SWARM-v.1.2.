@@ -120,7 +120,7 @@ export function LeadCard({ lead, onAction, onClick }: LeadCardProps) {
             <div className="flex items-center gap-2 text-xs text-slate-400">
               <span className="flex items-center gap-1">
                 <Hash className="w-3 h-3" />
-                {lead.platformId || 'no-nick'}
+                {lead.platform || 'no-nick'}
               </span>
               <span>·</span>
               <span className="truncate">{lead.company}</span>
